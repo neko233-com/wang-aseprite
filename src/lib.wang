@@ -2,8 +2,10 @@
 // Parses the 128-byte header, frames, layer chunks (0x2004), cel chunks
 // (0x2005, raw or zlib-compressed; linked cels resolved at composite time),
 // tags (0x2018), palettes (0x2019) and slices (0x2022). Tilemap cels are
-// recognized but reported as unsupported rather than mis-decoded. CompositeFrame
-// blends normal-order cels into an RGBA8 canvas using the palette for 8-bit files.
+// decoded with tile IDs/flip flags; tileset image lookup stays host-side.
+// CompositeFrame applies Aseprite separable blend modes (normal/multiply/
+// screen/overlay/darken/lighten/dodge/burn/hard-light/soft-light/difference/
+// exclusion/addition/subtract/divide) into an RGBA8 canvas.
 
 import binary;
 import zlib;
@@ -570,7 +572,82 @@ fn PixelRGBA(doc: Document, frame: Frame, cel: Cel, idx: int32) -> List<int64> {
     return out;
 }
 
-// Composite one frame into RGBA8 using source-over blending in layer order.
+
+fn ClampByte(v: int64) -> int64 {
+    if (v < 0) { return 0; }
+    if (v > 255) { return 255; }
+    return v;
+}
+
+// Whether a layer blend mode is supported by CompositeFrame. Aseprite codes:
+// 0 normal, 1 multiply, 2 screen, 3 overlay, 4 darken, 5 lighten,
+// 6 color dodge, 7 color burn, 8 hard light, 9 soft light, 10 difference,
+// 11 exclusion, 16 addition, 17 subtract, 18 divide. HSL modes 12-15 are
+// rejected explicitly instead of silently treated as normal.
+pub fn BlendModeSupported(mode: int64) -> bool {
+    return (mode >= 0 && mode <= 11) || (mode >= 16 && mode <= 18);
+}
+
+// Blend one 0..255 channel against a 0..255 backdrop. Separable modes only.
+pub fn BlendChannel(mode: int64, d: int64, s: int64) -> int64 {
+    if (mode == 1) { return (d * s) / 255; }
+    if (mode == 2) { return 255 - ((255 - d) * (255 - s)) / 255; }
+    if (mode == 3) {
+        if (d < 128) { return (2 * d * s) / 255; }
+        return 255 - (2 * (255 - d) * (255 - s)) / 255;
+    }
+    if (mode == 4) {
+        if (d < s) { return d; }
+        return s;
+    }
+    if (mode == 5) {
+        if (d > s) { return d; }
+        return s;
+    }
+    if (mode == 6) {
+        if (s >= 255) { return 255; }
+        return ClampByte((d * 255) / (255 - s));
+    }
+    if (mode == 7) {
+        if (s <= 0) { return 0; }
+        return 255 - ClampByte(((255 - d) * 255) / s);
+    }
+    if (mode == 8) {
+        if (s < 128) { return (2 * d * s) / 255; }
+        return 255 - (2 * (255 - d) * (255 - s)) / 255;
+    }
+    if (mode == 9) {
+        let cb = (d as float64) / 255.0;
+        let cs = (s as float64) / 255.0;
+        var r = 0.0;
+        if (cs <= 0.5) {
+            r = cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb);
+        } else {
+            var dd = 0.0;
+            if (cb <= 0.25) { dd = ((16.0 * cb - 12.0) * cb + 3.0) * cb; }
+            else { dd = Math.Sqrt(cb); }
+            r = cb + (2.0 * cs - 1.0) * (dd - cb);
+        }
+        return ClampByte((r * 255.0) as int64);
+    }
+    if (mode == 10) {
+        if (d > s) { return d - s; }
+        return s - d;
+    }
+    if (mode == 11) { return ClampByte(d + s - (2 * d * s) / 255); }
+    if (mode == 16) { return ClampByte(d + s); }
+    if (mode == 17) { return ClampByte(d - s); }
+    if (mode == 18) {
+        if (s <= 0) {
+            if (d <= 0) { return 0; }
+            return 255;
+        }
+        return ClampByte((d * 255) / s);
+    }
+    return s;
+}
+
+// Composite one frame into RGBA8 using layer blend modes in layer order.
 // Group layers carry no cels; non-visible layers are skipped.
 pub fn CompositeFrame(doc: Document, frameIndex: int64) -> Composite {
     if (!doc.Ok) { return BadComposite(doc.Error); }
@@ -589,6 +666,7 @@ pub fn CompositeFrame(doc: Document, frameIndex: int64) -> Composite {
     while (li < layers.Len()) {
         let layer = layers.Get(li);
         if (layer.Visible && !layer.Group) {
+            if (!BlendModeSupported(layer.BlendMode)) { return BadComposite("unsupported_blend_mode"); }
             let cel = ResolvedCel(doc, frameIndex as int32, li);
             if (cel.PixelsOk && cel.Width > 0 && cel.Height > 0) {
                 var cy: int32 = 0;
@@ -604,19 +682,40 @@ pub fn CompositeFrame(doc: Document, frameIndex: int64) -> Composite {
                                 if (sa0 > 0) {
                                     var sa = (sa0 * cel.Opacity * layer.Opacity) / (255 * 255);
                                     if (sa > 255) { sa = 255; }
+                                    let mode = layer.BlendMode;
                                     let at = (dy * w + dx) * 4;
                                     let da = pixels[at + 3] as int64;
-                                    if (da == 0 || sa >= 255) {
-                                        pixels[at] = src.Get(0) as int32;
-                                        pixels[at + 1] = src.Get(1) as int32;
-                                        pixels[at + 2] = src.Get(2) as int32;
+                                    let sr = src.Get(0);
+                                    let sg = src.Get(1);
+                                    let sb = src.Get(2);
+                                    if (da == 0) {
+                                        pixels[at] = sr as int32;
+                                        pixels[at + 1] = sg as int32;
+                                        pixels[at + 2] = sb as int32;
                                         pixels[at + 3] = sa as int32;
+                                    } else if (sa >= 255) {
+                                        if (mode == 0) {
+                                            pixels[at] = sr as int32;
+                                            pixels[at + 1] = sg as int32;
+                                            pixels[at + 2] = sb as int32;
+                                        } else {
+                                            pixels[at] = BlendChannel(mode, pixels[at] as int64, sr) as int32;
+                                            pixels[at + 1] = BlendChannel(mode, pixels[at + 1] as int64, sg) as int32;
+                                            pixels[at + 2] = BlendChannel(mode, pixels[at + 2] as int64, sb) as int32;
+                                        }
+                                        pixels[at + 3] = 255;
                                     } else {
                                         let denom = sa * 255 + da * (255 - sa);
                                         if (denom > 0) {
-                                            pixels[at] = ((src.Get(0) * sa * 255 + (pixels[at] as int64) * da * (255 - sa)) / denom) as int32;
-                                            pixels[at + 1] = ((src.Get(1) * sa * 255 + (pixels[at + 1] as int64) * da * (255 - sa)) / denom) as int32;
-                                            pixels[at + 2] = ((src.Get(2) * sa * 255 + (pixels[at + 2] as int64) * da * (255 - sa)) / denom) as int32;
+                                            let br = BlendChannel(mode, pixels[at] as int64, sr);
+                                            let bg = BlendChannel(mode, pixels[at + 1] as int64, sg);
+                                            let bb = BlendChannel(mode, pixels[at + 2] as int64, sb);
+                                            let nr = sr * sa * (255 - da) + br * sa * da + (pixels[at] as int64) * da * (255 - sa);
+                                            let ng = sg * sa * (255 - da) + bg * sa * da + (pixels[at + 1] as int64) * da * (255 - sa);
+                                            let nb = sb * sa * (255 - da) + bb * sa * da + (pixels[at + 2] as int64) * da * (255 - sa);
+                                            pixels[at] = (nr / denom) as int32;
+                                            pixels[at + 1] = (ng / denom) as int32;
+                                            pixels[at + 2] = (nb / denom) as int32;
                                             pixels[at + 3] = (denom / 255) as int32;
                                         }
                                     }

@@ -120,3 +120,58 @@ fn parses_tilemap_cel_ids_and_flip_flags() {
     AssertEq(comp.Pixels[3], 0);
     AssertEq(ase.Parse(Crypto.HexDecodeBytes(hex)).Ok, true);
 }
+
+@Test
+fn separable_blend_modes_and_validation() {
+    AssertEq(ase.BlendChannel(0, 100, 200), 200);
+    AssertEq(ase.BlendChannel(1, 255, 128), 128);
+    AssertEq(ase.BlendChannel(2, 0, 128), 128);
+    AssertEq(ase.BlendChannel(2, 200, 100), 222);
+    AssertEq(ase.BlendChannel(3, 100, 200), 156);
+    AssertEq(ase.BlendChannel(3, 200, 100), 189);
+    AssertEq(ase.BlendChannel(4, 100, 200), 100);
+    AssertEq(ase.BlendChannel(5, 100, 200), 200);
+    AssertEq(ase.BlendChannel(6, 100, 100), 164);
+    AssertEq(ase.BlendChannel(6, 100, 255), 255);
+    AssertEq(ase.BlendChannel(7, 200, 100), 115);
+    AssertEq(ase.BlendChannel(7, 200, 0), 0);
+    AssertEq(ase.BlendChannel(8, 100, 100), 78);
+    AssertEq(ase.BlendChannel(8, 100, 200), 189);
+    let soft = ase.BlendChannel(9, 128, 128);
+    Assert(soft >= 127 && soft <= 129);
+    AssertEq(ase.BlendChannel(10, 100, 200), 100);
+    AssertEq(ase.BlendChannel(11, 100, 200), 144);
+    AssertEq(ase.BlendChannel(16, 200, 100), 255);
+    AssertEq(ase.BlendChannel(17, 100, 200), 0);
+    AssertEq(ase.BlendChannel(18, 50, 200), 63);
+    AssertEq(ase.BlendChannel(18, 50, 0), 255);
+    AssertEq(ase.BlendChannel(18, 0, 0), 0);
+    Assert(ase.BlendModeSupported(0));
+    Assert(ase.BlendModeSupported(11));
+    AssertEq(ase.BlendModeSupported(12), false);
+    AssertEq(ase.BlendModeSupported(15), false);
+    Assert(ase.BlendModeSupported(16));
+    Assert(ase.BlendModeSupported(18));
+    AssertEq(ase.BlendModeSupported(19), false);
+}
+
+@Test
+fn composites_multiply_layer_and_rejects_unsupported_modes() {
+    let multHex = "07010000e0a5010001000100200001000000640000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000087000000faf1040064000000040000001e0000000420010000000000010001000000ff00000004006261736500001e0000000520000000000000ff000000000000000000010001000000ffff1d0000000420010000000000010001000100ff0000000300746f7000001e0000000520010000000000ff0000000000000000000100010000ff00ff";
+    let doc = ase.Parse(Crypto.HexDecodeBytes(multHex));
+    Assert(doc.Ok);
+    AssertEq(doc.Layers.Get(1).BlendMode, 1);
+    let out = ase.CompositeFrame(doc, 0);
+    Assert(out.Ok);
+    AssertEq(out.Pixels.Len(), 4);
+    AssertEq(out.Pixels[0], 0);
+    AssertEq(out.Pixels[1], 0);
+    AssertEq(out.Pixels[2], 0);
+    AssertEq(out.Pixels[3], 255);
+    let badHex = multHex.Replace("010001000100ff0000000300746f70", "010001000c00ff0000000300746f70");
+    let bad = ase.Parse(Crypto.HexDecodeBytes(badHex));
+    Assert(bad.Ok);
+    let refused = ase.CompositeFrame(bad, 0);
+    AssertEq(refused.Ok, false);
+    AssertEq(refused.Error, "unsupported_blend_mode");
+}
