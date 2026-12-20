@@ -1,0 +1,10 @@
+import "../src/lib.wang" as ase;
+
+fn main() {
+    let doc = ase.Parse(Bytes.New(16));
+    if (!doc.Ok && doc.Error == "file_too_short") {
+        Io.Println("PASS wang-aseprite");
+    } else {
+        Io.Println("FAIL");
+    }
+}

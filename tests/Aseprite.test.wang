@@ -1,0 +1,94 @@
+import "../src/lib.wang" as ase;
+
+fn FixtureHex() -> string {
+    return "3b020000e0a50200040004002000000000006400000000000000000000000000ff000101000000000400040000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000063010000faf1080064000000080000001c0000000420010000000000000000000000ff0000000400626173651c0000000420010000000000000000000000ff0000000400676c6f771e0000000420000000000000000000000000ff000000060068696464656e5a0000000520000000000000ff000000000000000000040004000000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff280000000520010001000100ff02000000000000000002000200789c63f8cfd0c080840131ec05fd2a0000000520020000000000ff00000000000000000002000200ff0000ffff0000ffff0000ffff0000ff2700000018200100000000000000000000000100000000000000000000ff800000040069646c652a00000022200100000000000000000000000600686974626f780100000001000000020000000200000058000000faf103006400000003000000180000000520000000000000ff0100000000000000000000180000000520010000000000ff0100000000000000000000180000000520020000000000ff0100000000000000000000";
+}
+
+fn IndexedHex() -> string {
+    return "ef000000e0a50100020002000800000000006400000000000000000000000000ff00010100000000010001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000006f000000faf1030032000000030000001b0000000420010000000000000000000000ff00000003006964781e0000000520000000000000ff000000000000000000020002000001000126000000192002000000000000000100000000000000000000000000ff0000ff000000ff0080";
+}
+
+@Test
+fn parses_header_layers_cels_tags_slices() {
+    let doc = ase.Parse(Crypto.HexDecodeBytes(FixtureHex()));
+    Assert(doc.Ok);
+    AssertEq(doc.Width, 4);
+    AssertEq(doc.Height, 4);
+    AssertEq(doc.ColorDepth, 32);
+    AssertEq(doc.Frames.Len(), 2);
+    AssertEq(doc.Frames.Get(0).DurationMs, 100);
+    AssertEq(doc.Layers.Len(), 3);
+    AssertEq(doc.Layers.Get(0).Name, "base");
+    Assert(doc.Layers.Get(0).Visible);
+    AssertEq(doc.Layers.Get(2).Name, "hidden");
+    AssertEq(doc.Layers.Get(2).Visible, false);
+    let cels = doc.Frames.Get(0).Cels;
+    AssertEq(cels.Len(), 3);
+    AssertEq(cels.Get(0).Pixels.Len(), 64);
+    Assert(cels.Get(0).PixelsOk);
+    AssertEq(cels.Get(1).Type, 2);
+    Assert(cels.Get(1).PixelsOk);
+    AssertEq(cels.Get(1).Pixels.Len(), 16);
+    AssertEq(cels.Get(1).Pixels[0] as int64, 0);
+    AssertEq(cels.Get(1).Pixels[1] as int64, 255);
+    AssertEq(doc.Frames.Get(1).Cels.Get(0).Type, 1);
+    AssertEq(doc.Frames.Get(1).Cels.Len(), 3);
+    AssertEq(doc.Frames.Get(1).Cels.Get(0).LinkFrame, 0);
+    AssertEq(doc.Tags.Len(), 1);
+    AssertEq(doc.Tags.Get(0).Name, "idle");
+    AssertEq(doc.Tags.Get(0).From, 0);
+    AssertEq(doc.Tags.Get(0).To, 1);
+    AssertEq(ase.TagByName(doc, "idle").To, 1);
+    AssertEq(ase.TagByName(doc, "missing").From, -1);
+    AssertEq(doc.Slices.Len(), 1);
+    AssertEq(doc.Slices.Get(0).Name, "hitbox");
+    AssertEq(doc.Slices.Get(0).X, 1);
+    AssertEq(doc.Slices.Get(0).Width, 2);
+}
+
+@Test
+fn composites_layers_blending_hidden_and_linked_frames() {
+    let doc = ase.Parse(Crypto.HexDecodeBytes(FixtureHex()));
+    let out = ase.CompositeFrame(doc, 0);
+    Assert(out.Ok);
+    AssertEq(out.Pixels.Len(), 64);
+    // (0,0) is red; hidden blue layer is skipped.
+    AssertEq(out.Pixels[0] as int64, 255);
+    AssertEq(out.Pixels[1] as int64, 0);
+    AssertEq(out.Pixels[2] as int64, 0);
+    AssertEq(out.Pixels[3] as int64, 255);
+    // (1,1) blends 50% green over red -> R=127, G=128, B=0.
+    let at = (1 * 4 + 1) * 4;
+    AssertEq(out.Pixels[at] as int64, 127);
+    AssertEq(out.Pixels[at + 1] as int64, 128);
+    AssertEq(out.Pixels[at + 2] as int64, 0);
+    AssertEq(out.Pixels[at + 3] as int64, 255);
+    // Linked cel frame resolves frame 0's cels and falls back to doc layers.
+    let linked = ase.CompositeFrame(doc, 1);
+    Assert(linked.Ok);
+    AssertEq(Crypto.HexEncode(linked.Pixels), Crypto.HexEncode(out.Pixels));
+    AssertEq(ase.CompositeFrame(doc, 9).Ok, false);
+}
+
+@Test
+fn indexed_palette_and_validation_errors() {
+    let doc = ase.Parse(Crypto.HexDecodeBytes(IndexedHex()));
+    Assert(doc.Ok);
+    AssertEq(doc.ColorDepth, 8);
+    AssertEq(doc.Palette.Len(), 2);
+    let out = ase.CompositeFrame(doc, 0);
+    Assert(out.Ok);
+    AssertEq(out.Pixels[0] as int64, 255);
+    AssertEq(out.Pixels[1] as int64, 0);
+    AssertEq(out.Pixels[2] as int64, 0);
+    AssertEq(out.Pixels[3] as int64, 255);
+    AssertEq(out.Pixels[4] as int64, 0);
+    AssertEq(out.Pixels[5] as int64, 255);
+    AssertEq(out.Pixels[6] as int64, 0);
+    AssertEq(out.Pixels[7] as int64, 128);
+    AssertEq(ase.Parse(Bytes.New(10)).Ok, false);
+    var bad = Bytes.New(128);
+    bad[4] = 0; bad[5] = 0;
+    AssertEq(ase.Parse(bad).Ok, false);
+    AssertEq(ase.CompositeFrame(ase.Parse(Bytes.New(1)), 0).Ok, false);
+}
