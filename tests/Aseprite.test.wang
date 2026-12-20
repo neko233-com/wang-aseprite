@@ -92,3 +92,31 @@ fn indexed_palette_and_validation_errors() {
     AssertEq(ase.Parse(bad).Ok, false);
     AssertEq(ase.CompositeFrame(ase.Parse(Bytes.New(1)), 0).Ok, false);
 }
+
+@Test
+fn parses_tilemap_cel_ids_and_flip_flags() {
+    let hex = "fb000000e0a501001000100020000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007b000000faf1020064000000000000001e0000000420010002000000000000000000ff000000050074696c6573004d0000000520000000000000ff0300000000000000000200020020ffffff1f00000080000000400000002000000000000000000000789c636460606062606860666070606160500000064000eb";
+    let doc = ase.Parse(Crypto.HexDecodeBytes(hex));
+    Assert(doc.Ok);
+    AssertEq(doc.Layers.Get(0).Type, 2);
+    let cel = doc.Frames.Get(0).Cels.Get(0);
+    AssertEq(cel.Type, 3);
+    AssertEq(cel.Width, 2);
+    AssertEq(cel.Height, 2);
+    Assert(cel.TilesOk);
+    AssertEq(cel.Tiles.Len(), 4);
+    AssertEq(cel.Tiles.Get(0).ID, 1);
+    AssertEq(cel.Tiles.Get(0).XFlip, false);
+    AssertEq(cel.Tiles.Get(1).ID, 2);
+    AssertEq(cel.Tiles.Get(1).XFlip, true);
+    AssertEq(cel.Tiles.Get(2).ID, 3);
+    AssertEq(cel.Tiles.Get(2).YFlip, true);
+    AssertEq(cel.Tiles.Get(3).ID, 4);
+    AssertEq(cel.Tiles.Get(3).DiagonalFlip, true);
+    // Tilemap cels are not composited (tileset image lookup is host-side).
+    let comp = ase.CompositeFrame(doc, 0);
+    Assert(comp.Ok);
+    AssertEq(comp.Pixels.Len(), 16 * 16 * 4);
+    AssertEq(comp.Pixels[3], 0);
+    AssertEq(ase.Parse(Crypto.HexDecodeBytes(hex)).Ok, true);
+}

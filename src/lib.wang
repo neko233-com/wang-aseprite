@@ -21,6 +21,13 @@ pub class Layer {
     Group: bool;
 }
 
+pub class Tile {
+    ID: int64;
+    XFlip: bool;
+    YFlip: bool;
+    DiagonalFlip: bool;
+}
+
 pub class Cel {
     LayerIndex: int64;
     X: int64;
@@ -33,6 +40,8 @@ pub class Cel {
     LinkFrame: int64;
     Pixels: bytes;
     PixelsOk: bool;
+    Tiles: List<Tile>;
+    TilesOk: bool;
     Error: string;
 }
 
@@ -167,7 +176,7 @@ fn BadCel(layer: int64, err: string) -> Cel {
     return new Cel {
         LayerIndex: layer, X: 0, Y: 0, Opacity: 0, Type: 0, ZIndex: 0,
         Width: 0, Height: 0, LinkFrame: -1, Pixels: Bytes.New(0),
-        PixelsOk: false, Error: err
+        PixelsOk: false, Tiles: List.New(), TilesOk: false, Error: err
     };
 }
 
@@ -184,19 +193,11 @@ fn ParseCel(d: bytes, p: int32, end: int32, depth: int64) -> Cel {
         return new Cel {
             LayerIndex: layer, X: x, Y: y, Opacity: opacity, Type: ctype,
             ZIndex: z, Width: 0, Height: 0, LinkFrame: U16(d, p + 16),
-            Pixels: Bytes.New(0), PixelsOk: false, Error: ""
+            Pixels: Bytes.New(0), PixelsOk: false, Tiles: List.New(), TilesOk: false, Error: ""
         };
     }
     let bpp = BytesPerPixel(depth);
-    if (ctype == 3) {
-        if (p + 20 > end) { return BadCel(layer, "truncated_tilemap_cel"); }
-        return new Cel {
-            LayerIndex: layer, X: x, Y: y, Opacity: opacity, Type: ctype,
-            ZIndex: z, Width: U16(d, p + 16), Height: U16(d, p + 18),
-            LinkFrame: -1, Pixels: Bytes.New(0), PixelsOk: false,
-            Error: "tilemap_unsupported"
-        };
-    }
+    if (ctype == 3) { return ParseTilemapCel(d, p, end, layer, x, y, opacity, z); }
     if (ctype != 0 && ctype != 2) { return BadCel(layer, "unknown_cel_type"); }
     if (p + 20 > end) { return BadCel(layer, "truncated_cel_size"); }
     let w = U16(d, p + 16);
@@ -212,7 +213,7 @@ fn ParseCel(d: bytes, p: int32, end: int32, depth: int64) -> Cel {
             LayerIndex: layer, X: x, Y: y, Opacity: opacity, Type: ctype,
             ZIndex: z, Width: w, Height: h, LinkFrame: -1,
             Pixels: d.Slice(rawStart, rawStart + expected),
-            PixelsOk: true, Error: ""
+            PixelsOk: true, Tiles: List.New(), TilesOk: false, Error: ""
         };
     }
     let compressedLen = end - rawStart;
@@ -223,20 +224,110 @@ fn ParseCel(d: bytes, p: int32, end: int32, depth: int64) -> Cel {
         return new Cel {
             LayerIndex: layer, X: x, Y: y, Opacity: opacity, Type: ctype,
             ZIndex: z, Width: w, Height: h, LinkFrame: -1,
-            Pixels: Bytes.New(0), PixelsOk: false, Error: decoded.code
+            Pixels: Bytes.New(0), PixelsOk: false, Tiles: List.New(), TilesOk: false, Error: decoded.code
         };
     }
     if (decoded.data.Len() != expected) {
         return new Cel {
             LayerIndex: layer, X: x, Y: y, Opacity: opacity, Type: ctype,
             ZIndex: z, Width: w, Height: h, LinkFrame: -1,
-            Pixels: Bytes.New(0), PixelsOk: false, Error: "decompressed_size_mismatch"
+            Pixels: Bytes.New(0), PixelsOk: false, Tiles: List.New(), TilesOk: false, Error: "decompressed_size_mismatch"
         };
     }
     return new Cel {
         LayerIndex: layer, X: x, Y: y, Opacity: opacity, Type: ctype,
         ZIndex: z, Width: w, Height: h, LinkFrame: -1,
-        Pixels: decoded.data, PixelsOk: true, Error: ""
+        Pixels: decoded.data, PixelsOk: true, Tiles: List.New(), TilesOk: false, Error: ""
+    };
+}
+
+fn BadTilemapCel(layer: int64, x: int64, y: int64, opacity: int64, z: int64, err: string) -> Cel {
+    return new Cel {
+        LayerIndex: layer, X: x, Y: y, Opacity: opacity, Type: 3, ZIndex: z,
+        Width: 0, Height: 0, LinkFrame: -1, Pixels: Bytes.New(0),
+        PixelsOk: false, Tiles: List.New(), TilesOk: false, Error: err
+    };
+}
+
+fn TileRawWord(d: bytes, at: int32, count: int32) -> int64 {
+    var v: int64 = 0;
+    var mul: int64 = 1;
+    var i: int32 = 0;
+    while (i < count) {
+        v += (d[at + i] as int64) * mul;
+        mul *= 256;
+        i += 1;
+    }
+    return v;
+}
+
+fn BitAnd(raw: int64, mask: int64) -> int64 {
+    var x = raw;
+    var m = mask;
+    var bit: int64 = 1;
+    var out: int64 = 0;
+    while (m > 0) {
+        if ((m % 2) == 1 && (x % 2) == 1) { out += bit; }
+        m = m / 2;
+        x = x / 2;
+        bit *= 2;
+    }
+    return out;
+}
+
+// Tilemap cel (type 3): 16-byte cel header + WORD w + WORD h + BYTE bitsPerTile
+// + DWORD tileIDMask + DWORD xFlipMask + DWORD yFlipMask + DWORD diagonalFlipMask
+// + 10 reserved bytes, followed by zlib-compressed tile words (ceil(bits/8) bytes each).
+fn ParseTilemapCel(d: bytes, p: int32, end: int32, layer: int64, x: int64, y: int64,
+                   opacity: int64, z: int64) -> Cel {
+    if (p + 47 > end) { return BadTilemapCel(layer, x, y, opacity, z, "truncated_tilemap_cel"); }
+    let w = U16(d, p + 16);
+    let h = U16(d, p + 18);
+    let bits = U8(d, p + 20);
+    var bpt: int32 = 4;
+    if (bits > 0) { bpt = ((bits as int32) + 7) / 8; }
+    if (bits > 32 || bpt < 1 || bpt > 4) {
+        return BadTilemapCel(layer, x, y, opacity, z, "bad_bits_per_tile");
+    }
+    let idMask = U32(d, p + 21);
+    let xMask = U32(d, p + 25);
+    let yMask = U32(d, p + 29);
+    let dMask = U32(d, p + 33);
+    let expected64 = w * h * (bpt as int64);
+    if (expected64 > 1073741824) {
+        return BadTilemapCel(layer, x, y, opacity, z, "tilemap_too_large");
+    }
+    let expected = expected64 as int32;
+    let rawStart = p + 47;
+    let compressedLen = end - rawStart;
+    if (compressedLen < 0) {
+        return BadTilemapCel(layer, x, y, opacity, z, "truncated_tilemap_data");
+    }
+    let work = (expected64 * 8) + (compressedLen as int64) * 4 + 1048576;
+    let decoded = zlib.decode_window(d, rawStart, compressedLen, compressedLen, expected, work);
+    if (!decoded.ok) {
+        return BadTilemapCel(layer, x, y, opacity, z, decoded.code);
+    }
+    if (decoded.data.Len() != expected) {
+        return BadTilemapCel(layer, x, y, opacity, z, "decompressed_size_mismatch");
+    }
+    let tiles: List<Tile> = List.New();
+    let count = (w * h) as int32;
+    var i: int32 = 0;
+    while (i < count) {
+        let raw = TileRawWord(decoded.data, i * bpt, bpt);
+        tiles.Push(new Tile {
+            ID: BitAnd(raw, idMask),
+            XFlip: BitAnd(raw, xMask) != 0,
+            YFlip: BitAnd(raw, yMask) != 0,
+            DiagonalFlip: BitAnd(raw, dMask) != 0
+        });
+        i += 1;
+    }
+    return new Cel {
+        LayerIndex: layer, X: x, Y: y, Opacity: opacity, Type: 3, ZIndex: z,
+        Width: w, Height: h, LinkFrame: -1, Pixels: Bytes.New(0),
+        PixelsOk: false, Tiles: tiles, TilesOk: true, Error: ""
     };
 }
 
