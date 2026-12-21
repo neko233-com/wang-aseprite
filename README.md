@@ -1,5 +1,7 @@
 # wang-aseprite
 
+English | [简体中文](README-CN.md)
+
 ASEprite `.ase` / `.aseprite` binary sprite loader in pure Wang:
 
 - `Parse(data: bytes) -> Document`: 128-byte header, frames, layers (`0x2004`), cels (`0x2005`: raw, zlib-compressed, linked and tilemap), tags (`0x2018`), indexed palette (`0x2019`) and slices (`0x2022`).
