@@ -68,6 +68,7 @@ pub class Tag {
 
 pub class Slice {
     Name: string;
+    Frame: int64;
     X: int64;
     Y: int64;
     Width: int64;
@@ -77,6 +78,9 @@ pub class Slice {
     CenterY: int64;
     CenterWidth: int64;
     CenterHeight: int64;
+    HasPivot: bool;
+    PivotX: int64;
+    PivotY: int64;
 }
 
 pub class Frame {
@@ -114,6 +118,7 @@ pub class Composite {
 fn U16(d: bytes, p: int32) -> int64 { return Binary.read_le(d, p, 2); }
 fn I16(d: bytes, p: int32) -> int64 { return Binary.read_signed_le(d, p, 2); }
 fn U32(d: bytes, p: int32) -> int64 { return Binary.read_le(d, p, 4); }
+fn I32(d:bytes,p:int32)->int64{return Binary.read_signed_le(d,p,4);}
 fn U8(d: bytes, p: int32) -> int64 { return Binary.read_le(d, p, 1); }
 
 class StringRead { Text:string;Next:int32; }
@@ -151,7 +156,7 @@ fn DefaultPalette() -> List<PaletteEntry> {
 }
 
 fn ParseLayer(d: bytes, p: int32, end: int32) -> Layer {
-    if (p + 18 > end) { return new Layer {
+    if (end-p < 18) { return new Layer {
         Name: "", Flags: 0, Type: 0, ChildLevel: 0, DefaultWidth: 0,
         DefaultHeight: 0, BlendMode: 0, Opacity: 0, Visible: false, Group: false
     }; }
@@ -179,7 +184,7 @@ fn BadCel(layer: int64, err: string) -> Cel {
 }
 
 fn ParseCel(d: bytes, p: int32, end: int32, depth: int64) -> Cel {
-    if (p + 16 > end) { return BadCel(-1, "truncated_cel_header"); }
+    if (end-p < 16) { return BadCel(-1, "truncated_cel_header"); }
     const layer = U16(d, p);
     const x = I16(d, p + 2);
     const y = I16(d, p + 4);
@@ -187,7 +192,7 @@ fn ParseCel(d: bytes, p: int32, end: int32, depth: int64) -> Cel {
     const ctype = U16(d, p + 7);
     const z = I16(d, p + 9);
     if (ctype == 1) {
-        if (p + 18 > end) { return BadCel(layer, "truncated_linked_cel"); }
+        if (end-p < 18) { return BadCel(layer, "truncated_linked_cel"); }
         return new Cel {
             LayerIndex: layer, X: x, Y: y, Opacity: opacity, Type: ctype,
             ZIndex: z, Width: 0, Height: 0, LinkFrame: U16(d, p + 16),
@@ -197,7 +202,7 @@ fn ParseCel(d: bytes, p: int32, end: int32, depth: int64) -> Cel {
     const bpp = BytesPerPixel(depth);
     if (ctype == 3) { return ParseTilemapCel(d, p, end, layer, x, y, opacity, z); }
     if (ctype != 0 && ctype != 2) { return BadCel(layer, "unknown_cel_type"); }
-    if (p + 20 > end) { return BadCel(layer, "truncated_cel_size"); }
+    if (end-p < 20) { return BadCel(layer, "truncated_cel_size"); }
     const w = U16(d, p + 16);
     const h = U16(d, p + 18);
     if (bpp == 0) { return BadCel(layer, "bad_color_depth"); }
@@ -278,7 +283,7 @@ fn BitAnd(raw: int64, mask: int64) -> int64 {
 // + 10 reserved bytes, followed by zlib-compressed tile words (ceil(bits/8) bytes each).
 fn ParseTilemapCel(d: bytes, p: int32, end: int32, layer: int64, x: int64, y: int64,
                    opacity: int64, z: int64) -> Cel {
-    if (p + 47 > end) { return BadTilemapCel(layer, x, y, opacity, z, "truncated_tilemap_cel"); }
+    if (end-p < 47) { return BadTilemapCel(layer, x, y, opacity, z, "truncated_tilemap_cel"); }
     const w = U16(d, p + 16);
     const h = U16(d, p + 18);
     const bits = U8(d, p + 20);
@@ -331,11 +336,11 @@ fn ParseTilemapCel(d: bytes, p: int32, end: int32, layer: int64, x: int64, y: in
 
 fn ParseTags(d: bytes, p: int32, end: int32) -> List<Tag> {
     const out: List<Tag> = List.New();
-    if (p + 10 > end) { return out; }
+    if (end-p < 10) { return out; }
     const count = U16(d, p) as int32;
     var cur = p + 10;
     var i: int32 = 0;
-    while (i < count && cur + 17 <= end) {
+    while (i < count && end-cur >= 17) {
         const from = U16(d, cur);
         const to = U16(d, cur + 2);
         const dir = U8(d, cur + 4);
@@ -351,16 +356,17 @@ fn ParseTags(d: bytes, p: int32, end: int32) -> List<Tag> {
         cur = read.Next;
         i += 1;
     }
+    if(i!=count||cur!=end){return List.New();}
     return out;
 }
 
 fn ParsePalette(d: bytes, p: int32, end: int32) -> List<PaletteEntry> {
     const out: List<PaletteEntry> = List.New();
-    if (p + 20 > end) { return out; }
-    const count = U32(d, p) as int32;
+    if (end-p < 20) { return out; }
+    const total=U32(d,p);if(total<=0||total>(end-p-20) as int64/6||U32(d,p+4)!=0||U32(d,p+8)!=total-1){return out;}const count=total as int32;
     var cur = p + 20;
     var i: int32 = 0;
-    while (i < count && cur + 6 <= end) {
+    while (i < count && end-cur >= 6) {
         const flags = U16(d, cur);
         const r = U8(d, cur + 2);
         const g = U8(d, cur + 3);
@@ -374,45 +380,24 @@ fn ParsePalette(d: bytes, p: int32, end: int32) -> List<PaletteEntry> {
         out.Push(new PaletteEntry { R: r, G: g, B: b, A: a, Name: name });
         i += 1;
     }
+    if(i!=count||cur!=end){return List.New();}
     return out;
 }
 
-fn ParseSlices(d: bytes, p: int32, end: int32) -> List<Slice> {
-    const out: List<Slice> = List.New();
-    if (p + 12 > end) { return out; }
-    const count = U32(d, p) as int32;
-    const flags = U32(d, p + 4);
-    const nine = (flags % 2) == 1;
-    var cur = p + 12;
-    var i: int32 = 0;
-    while (i < count && cur + 18 <= end) {
-        const read=ReadString(d,cur,end);if(read.Next<0){return out;}const name=read.Text;cur=read.Next;
-        if (cur + 16 > end) { return out; }
-        const x = U32(d, cur);
-        const y = U32(d, cur + 4);
-        const w = U32(d, cur + 8);
-        const h = U32(d, cur + 12);
-        cur += 16;
-        var cx: int64 = 0;
-        var cy: int64 = 0;
-        var cw: int64 = 0;
-        var ch: int64 = 0;
-        if (nine) {
-            if (cur + 16 > end) { return out; }
-            cx = U32(d, cur);
-            cy = U32(d, cur + 4);
-            cw = U32(d, cur + 8);
-            ch = U32(d, cur + 12);
-            cur += 16;
-        }
-        out.Push(new Slice {
-            Name: name, X: x, Y: y, Width: w, Height: h,
-            HasNinePatch: nine, CenterX: cx, CenterY: cy,
-            CenterWidth: cw, CenterHeight: ch
-        });
-        i += 1;
-    }
-    return out;
+fn ParseSlices(d:bytes,p:int32,end:int32,frames:int64)->List<Slice>{
+    const out:List<Slice> = List.New();if(end-p<14){return out;}
+    const count=U32(d,p);const flags=U32(d,p+4);if(count<=0||flags>3){return out;}
+    const nine=(flags%2)==1;const pivot=(flags/2)%2==1;const named=ReadString(d,p+12,end);if(named.Next<0){return out;}
+    var width:int64=20;if(nine){width+=16;}if(pivot){width+=8;}
+    var cur=named.Next;const remaining=(end-cur) as int64;if(count>remaining/width||count*width!=remaining){return out;}
+    var i:int64=0;var prev:int64=-1;
+    while(i<count){const frame=U32(d,cur);if(frame>=frames||frame<=prev){return List.New();}prev=frame;
+        const x=I32(d,cur+4);const y=I32(d,cur+8);const w=U32(d,cur+12);const h=U32(d,cur+16);cur+=20;
+        var cx:int64=0;var cy:int64=0;var cw:int64=0;var ch:int64=0;var px:int64=0;var py:int64=0;
+        if(nine){cx=I32(d,cur);cy=I32(d,cur+4);cw=U32(d,cur+8);ch=U32(d,cur+12);cur+=16;}
+        if(pivot){px=I32(d,cur);py=I32(d,cur+4);cur+=8;}
+        out.Push(new Slice{Name:named.Text,Frame:frame,X:x,Y:y,Width:w,Height:h,HasNinePatch:nine,CenterX:cx,CenterY:cy,CenterWidth:cw,CenterHeight:ch,HasPivot:pivot,PivotX:px,PivotY:py});i+=1;
+    }return out;
 }
 
 pub fn Parse(data: bytes) -> Document {
@@ -464,11 +449,14 @@ pub fn Parse(data: bytes) -> Document {
             } else if (ctype == 0x2005) {
                 cels.Push(ParseCel(data, payload, cend, depth));
             } else if (ctype == 0x2018) {
-                tags = ParseTags(data, payload, cend);
+                if(cend-payload<10||(U16(data,payload)==0&&cend-payload!=10)){return BadDoc("bad_tags_chunk");}tags=ParseTags(data,payload,cend);if(tags.Len() as int64!=U16(data,payload)){return BadDoc("bad_tags_chunk");}
+                for t in 0..tags.Len(){const tag=tags.Get(t);if(tag.From>tag.To||tag.To>=framesCount||tag.Direction>3){return BadDoc("bad_tag_range");}}
             } else if (ctype == 0x2019) {
-                palette = ParsePalette(data, payload, cend);
+                if(cend-payload<20){return BadDoc("bad_palette_chunk");}const count=U32(data,payload);if(count<=0||U32(data,payload+4)!=0||U32(data,payload+8)!=count-1){return BadDoc("unsupported_partial_palette");}
+                palette=ParsePalette(data,payload,cend);if(palette.Len() as int64!=count){return BadDoc("bad_palette_chunk");}
             } else if (ctype == 0x2022) {
-                slices = ParseSlices(data, payload, cend);
+                if(cend-payload<14){return BadDoc("bad_slice_chunk");}const keys=ParseSlices(data,payload,cend,framesCount);if(keys.Len() as int64!=U32(data,payload)||keys.Len()==0){return BadDoc("bad_slice_chunk");}
+                for k in 0..keys.Len(){const key=keys.Get(k);slices.Push(new Slice{Name:key.Name,Frame:key.Frame,X:key.X,Y:key.Y,Width:key.Width,Height:key.Height,HasNinePatch:key.HasNinePatch,CenterX:key.CenterX,CenterY:key.CenterY,CenterWidth:key.CenterWidth,CenterHeight:key.CenterHeight,HasPivot:key.HasPivot,PivotX:key.PivotX,PivotY:key.PivotY});}
             }
             cp = cend;
             ci += 1;

@@ -32,3 +32,5 @@ Use the exact package API, not a guessed standard-library equivalent.
 - If the checked compiler or dependency rejects older syntax, migrate intentionally with tests; never disable ownership to hide a diagnostic. Do not claim TLS, live service, platform or production acceptance beyond actual evidence.
 
 Current canonical source strict stock0 19f2689062bb ownership0, VM/native8/8 and smoke. Read actual RGBA byte order R,G,B,A ([official format](https://github.com/aseprite/aseprite/blob/main/docs/ase-file-specs.md)); linked cels keep current placement/opacity while borrowing source pixel coordinates by exact frame/cel index, no full pixel clone. Complete file/frame/chunk counts and string cursor checked; malformed rejects. No full tileset/HSL/z-index/palette or all metadata feature claim.
+
+Slices use actual per-key Frame and signed positions, one shared name and optional nine/pivot; hidden zero dimensions valid. Partial new-palette ranges explicitly unsupported, malformed metadata rejects. Current focused VM/native9/9, no full Aseprite spec claim.
