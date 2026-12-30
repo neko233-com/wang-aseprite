@@ -10,3 +10,5 @@
 - `TagByName(doc, name) -> Tag`。
 
 `CompositeFrame` 支持 Aseprite 可分离混合模式：normal、multiply、screen、overlay、darken、lighten、color dodge、color burn、hard light、soft light、difference、exclusion、addition、subtract、divide；HSL 模式（12-15）返回 `unsupported_blend_mode`，不会静默回退。`BlendChannel` / `BlendModeSupported` 导出给宿主侧合成器使用。Tilemap cel 只暴露 tile ID 与翻转标志，tileset 图片查找由宿主负责。不做文件 I/O，也不处理灰度色彩配置。
+
+Current canonical source strict stock0 19f2689062bb ownership0, VM/native8/8 and smoke. Read actual RGBA byte order R,G,B,A ([official format](https://github.com/aseprite/aseprite/blob/main/docs/ase-file-specs.md)); linked cels keep current placement/opacity while borrowing source pixel coordinates by exact frame/cel index, no full pixel clone. Complete file/frame/chunk counts and string cursor checked; malformed rejects. No full tileset/HSL/z-index/palette or all metadata feature claim.

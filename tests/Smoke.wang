@@ -1,7 +1,7 @@
-import "../src/lib.wang" as ase;
+import "../src/Aseprite.wang" as Aseprite;
 
 fn main() {
-    let doc = ase.Parse(Bytes.New(16));
+    const doc = Aseprite.Parse(Bytes.New(16));
     if (!doc.Ok && doc.Error == "file_too_short") {
         Io.Println("PASS wang-aseprite");
     } else {

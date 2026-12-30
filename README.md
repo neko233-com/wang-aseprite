@@ -10,3 +10,5 @@ ASEprite `.ase` / `.aseprite` binary sprite loader in pure Wang:
 - `TagByName(doc, name) -> Tag`.
 
 `CompositeFrame` supports Aseprite separable blend modes: normal, multiply, screen, overlay, darken, lighten, color dodge, color burn, hard light, soft light, difference, exclusion, addition, subtract and divide; HSL modes (12-15) return `unsupported_blend_mode` instead of silently falling back. `BlendChannel` / `BlendModeSupported` are exported for host-side compositors. Tilemap cels expose tile IDs/flip flags but tileset image lookup stays host-side. No file I/O, no grayscale color profile handling.
+
+Current canonical source strict stock0 19f2689062bb ownership0, VM/native8/8 and smoke. Read actual RGBA byte order R,G,B,A ([official format](https://github.com/aseprite/aseprite/blob/main/docs/ase-file-specs.md)); linked cels keep current placement/opacity while borrowing source pixel coordinates by exact frame/cel index, no full pixel clone. Complete file/frame/chunk counts and string cursor checked; malformed rejects. No full tileset/HSL/z-index/palette or all metadata feature claim.
